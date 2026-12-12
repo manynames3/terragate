@@ -1,10 +1,31 @@
 import httpx
+import json
 import pytest
 import base64
 
 from app.integrations import github
 
 from app.integrations.github import GitHubClient
+
+
+@pytest.mark.asyncio
+async def test_check_completion_updates_original_github_check():
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        payload = json.loads(request.content)
+        if request.method == "PATCH":
+            assert "head_sha" not in payload
+            assert payload["conclusion"] == "failure"
+        return httpx.Response(200, json={"id": 123, "status": payload["status"]})
+
+    client = GitHubClient("token", base_url="https://api.github.test", transport=httpx.MockTransport(handler))
+    first = await client.create_check_run("acme", "infra", "abc", status="in_progress")
+    final = await client.create_check_run("acme", "infra", "abc", status="completed",
+                                          conclusion="failure", check_run_id=int(first.external_id))
+    assert final.posted and final.external_id == first.external_id
+    assert calls == [("POST", "/repos/acme/infra/check-runs"), ("PATCH", "/repos/acme/infra/check-runs/123")]
 
 
 @pytest.mark.asyncio

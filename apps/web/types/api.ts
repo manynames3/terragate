@@ -67,6 +67,7 @@ export type AuthUser = {
 export type RuntimeCapabilities = {
   environment: string;
   public_demo: boolean;
+  uploads_enabled: boolean;
   auth_provider: "dev" | "cognito";
   review_execution_mode: string;
   max_upload_bytes: number | null;

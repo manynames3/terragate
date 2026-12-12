@@ -282,16 +282,27 @@ def test_policy_pack_update_is_role_gated() -> None:
     assert allowed.json()["name"] == "default"
 
 
-def test_demo_sample_review_runs_without_upload_or_auth_headers() -> None:
+DEMO_HEADERS = {"X-TerraGate-Demo-Session": "a" * 32}
+
+
+def test_demo_sample_review_is_session_scoped() -> None:
     os.environ["PUBLIC_DEMO_MODE"] = "true"
     get_settings.cache_clear()
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=DEMO_HEADERS) as client:
             response = client.post("/api/v1/demo/terraform-reviews", json={"sample": "risky-cost"})
 
             assert response.status_code == 200, response.text
             run_id = response.json()["run_id"]
             run = client.get(f"/api/v1/runs/{run_id}")
+            client.headers["X-TerraGate-Demo-Session"] = "b" * 32
+            client.headers["X-TerraGate-Role"] = "platform-admin"
+            assert client.get("/api/v1/auth/me").json()["role"] == "reviewer"
+            assert client.get(f"/api/v1/runs/{run_id}").status_code == 404
+            assert client.get(f"/api/v1/runs/{run_id}/plan").status_code == 404
+            assert client.get("/api/v1/reviews").json()["items"] == []
+            client.headers.pop("X-TerraGate-Demo-Session")
+            assert client.get("/api/v1/reviews").status_code == 401
 
         assert run.status_code == 200
         payload = run.json()
@@ -309,7 +320,8 @@ def test_json_upload_review_runs_in_public_demo_mode() -> None:
     os.environ["PUBLIC_DEMO_MODE"] = "true"
     get_settings.cache_clear()
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=DEMO_HEADERS) as client:
+            subject = client.get("/api/v1/auth/me").json()["id"]
             response = client.post(
                 "/api/v1/terraform-reviews/json",
                 json={
@@ -330,7 +342,7 @@ def test_json_upload_review_runs_in_public_demo_mode() -> None:
         assert payload["job"]["status"] == "completed"
         assert payload["risk_score"] > 0
         with SessionLocal() as db:
-            assert db.get(UserModel, "dev@terragate.local") is not None
+            assert subject.startswith("demo-") and db.get(UserModel, subject) is not None
     finally:
         os.environ.pop("PUBLIC_DEMO_MODE", None)
         get_settings.cache_clear()
@@ -342,7 +354,7 @@ def test_public_demo_upload_limit_rejects_large_plans() -> None:
     os.environ["PUBLIC_DEMO_MAX_UPLOAD_BYTES"] = "10"
     get_settings.cache_clear()
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=DEMO_HEADERS) as client:
             with plan_path.open("rb") as file:
                 response = client.post(
                     "/api/v1/terraform-reviews",
@@ -364,7 +376,7 @@ def test_public_demo_json_upload_limit_rejects_large_plans() -> None:
     os.environ["PUBLIC_DEMO_MAX_UPLOAD_BYTES"] = "10"
     get_settings.cache_clear()
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=DEMO_HEADERS) as client:
             response = client.post(
                 "/api/v1/terraform-reviews/json",
                 json={
@@ -387,7 +399,7 @@ def test_public_demo_policy_packs_are_read_only() -> None:
     os.environ["PUBLIC_DEMO_MODE"] = "true"
     get_settings.cache_clear()
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers={**DEMO_HEADERS, "X-TerraGate-Demo-Actor": "approver"}) as client:
             response = client.put(
                 "/api/v1/policy-packs/default",
                 json={"max_monthly_delta": 900},

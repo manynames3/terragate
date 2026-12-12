@@ -284,6 +284,7 @@ class GitHubClient:
         summary: str = "",
         details_url: str | None = None,
         external_id: str | None = None,
+        check_run_id: int | None = None,
     ) -> GitHubCheckResult:
         if not repo_owner or not repo_name or not head_sha:
             return GitHubCheckResult(
@@ -321,10 +322,12 @@ class GitHubClient:
 
         try:
             async with self._client(token) as client:
-                response = await client.post(
-                    f"/repos/{repo_owner}/{repo_name}/check-runs",
-                    json=payload,
-                )
+                path = f"/repos/{repo_owner}/{repo_name}/check-runs"
+                if check_run_id is not None:
+                    payload.pop("head_sha")
+                    response = await client.patch(f"{path}/{check_run_id}", json=payload)
+                else:
+                    response = await client.post(path, json=payload)
                 if response.status_code >= 400:
                     return GitHubCheckResult(
                         posted=False,
@@ -342,7 +345,7 @@ class GitHubClient:
                     mock=False,
                     status=data.get("status") or status,
                     conclusion=data.get("conclusion") or conclusion,
-                    message="Created GitHub check run.",
+                    message="Updated GitHub check run." if check_run_id else "Created GitHub check run.",
                     external_id=str(data.get("id")) if data.get("id") else external_id,
                     check_url=data.get("html_url"),
                 )

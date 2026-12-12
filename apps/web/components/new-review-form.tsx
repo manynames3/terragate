@@ -6,7 +6,6 @@ import { AlertTriangle, CheckCircle2, ExternalLink, FileJson, GitPullRequest, Pl
 import { createDemoTerraformReview, createTerraformReview, getCurrentUser, getGitHubPrContext, getRuntimeCapabilities, listPolicyPacks } from "@/lib/api";
 import type { GitHubPRContext, PolicyPack } from "@/types/api";
 import { AlertBanner, Button, Card, FieldLabel } from "@/components/ui";
-import { DeploymentStatusPanel } from "@/components/deployment-status-panel";
 
 const sampleReviews = [
   {
@@ -29,6 +28,13 @@ const sampleReviews = [
     description: "Large compute, NAT gateway, cost-center, and policy threshold checks.",
     cta: "Launch cost review",
     badge: "Cost control"
+  },
+  {
+    sample: "safe",
+    title: "Safe baseline",
+    description: "Compare a low-risk change against the same policy checks.",
+    cta: "Launch baseline",
+    badge: "Reference plan"
   }
 ];
 
@@ -69,14 +75,25 @@ export function NewReviewForm() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [sandboxAvailable, setSandboxAvailable] = useState(false);
   const [samplesAvailable, setSamplesAvailable] = useState(false);
+  const [publicDemo, setPublicDemo] = useState(false);
+  const [uploadsAvailable, setUploadsAvailable] = useState(false);
+  const [githubAvailable, setGithubAvailable] = useState(false);
+  const [accessError, setAccessError] = useState(false);
   const [maxPlanBytes, setMaxPlanBytes] = useState<number | null>(null);
   const [canCreateReview, setCanCreateReview] = useState(false);
   const [accessChecked, setAccessChecked] = useState(false);
 
   useEffect(() => {
     Promise.allSettled([listPolicyPacks(), getRuntimeCapabilities(), getCurrentUser()]).then(([packResult, capabilityResult, userResult]) => {
+      if ([packResult, capabilityResult, userResult].some(result => result.status === "rejected")) {
+        setAccessError(true);
+        return;
+      }
       if (packResult.status === "fulfilled") setPolicyPacks(packResult.value);
       if (capabilityResult.status === "fulfilled") {
+        setPublicDemo(capabilityResult.value.public_demo);
+        setUploadsAvailable(capabilityResult.value.uploads_enabled !== false);
+        setGithubAvailable(capabilityResult.value.github_reads === "live");
         setSandboxAvailable(capabilityResult.value.terraform_sandbox === "enabled");
         setSamplesAvailable(capabilityResult.value.public_demo || capabilityResult.value.auth_provider === "dev");
         setMaxPlanBytes(capabilityResult.value.max_upload_bytes);
@@ -140,19 +157,21 @@ export function NewReviewForm() {
     setSubmitting(true);
     setError(null);
     setUploadError(null);
-    setStatusMessage("Uploading Terraform plan and creating the review run...");
+    setStatusMessage(executionMode === "sandbox_plan" ? "Generating a sandbox plan..." : "Uploading Terraform plan and creating the review run...");
     const formData = new FormData();
-    if (file) formData.append("file", file);
+    if (executionMode === "uploaded_plan" && file) formData.append("file", file);
     formData.append("environment", environment);
     formData.append("cloud_provider", cloudProvider);
     formData.append("policy_profile", policyProfile);
     formData.append("execution_mode", executionMode);
-    if (terraformWorkingDir) formData.append("terraform_working_dir", terraformWorkingDir);
-    if (terraformWorkspace) formData.append("terraform_workspace", terraformWorkspace);
-    if (terraformVarFile) formData.append("terraform_var_file", terraformVarFile);
-    if (terraformEnvVarsJson) formData.append("terraform_env_vars_json", terraformEnvVarsJson);
-    if (terraformBackendConfigJson) formData.append("terraform_backend_config_json", terraformBackendConfigJson);
-    formData.append("terraform_backend_enabled", String(terraformBackendEnabled));
+    if (executionMode === "sandbox_plan") {
+      formData.append("terraform_working_dir", terraformWorkingDir.trim());
+      if (terraformWorkspace) formData.append("terraform_workspace", terraformWorkspace);
+      if (terraformVarFile) formData.append("terraform_var_file", terraformVarFile);
+      if (terraformEnvVarsJson) formData.append("terraform_env_vars_json", terraformEnvVarsJson);
+      if (terraformBackendEnabled && terraformBackendConfigJson) formData.append("terraform_backend_config_json", terraformBackendConfigJson);
+      formData.append("terraform_backend_enabled", String(terraformBackendEnabled));
+    }
     if (repoOwner) formData.append("repo_owner", repoOwner);
     if (repoName) formData.append("repo_name", repoName);
     if (pullNumber) formData.append("pull_number", pullNumber);
@@ -224,17 +243,18 @@ export function NewReviewForm() {
         <p className="text-sm font-semibold uppercase tracking-normal text-[#0f766e]">Terraform PR review</p>
         <h1 className="mt-3 text-3xl font-semibold text-slate-950">Start a risk review</h1>
         <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
-          Upload Terraform plan JSON, choose the policy context, and optionally attach the GitHub pull request that produced the change.
+          {publicDemo ? "Use a sample plan to explore the review workflow. Do not submit real infrastructure data." : "Check Terraform changes against your environment and policy profile."}
         </p>
       </div>
 
+      {accessError ? <AlertBanner tone="danger" title="Could not verify review access">Check your session and connection. <button type="button" className="font-semibold underline" onClick={() => window.location.reload()}>Retry</button></AlertBanner> : !accessChecked ? <p role="status">Checking permissions and available policies...</p> : null}
       {statusMessage ? <AlertBanner tone="info" title="Review in progress">{statusMessage}</AlertBanner> : null}
       {error ? <div ref={errorRef} tabIndex={-1}><AlertBanner tone="danger" title="Review could not start" onDismiss={() => setError(null)}>{error}</AlertBanner></div> : null}
       {accessChecked && !canCreateReview ? <AlertBanner tone="warning" title="Read-only access">Reviewer or platform administrator access is required to create a review.</AlertBanner> : null}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_390px]">
         <div className="flex min-w-0 flex-col gap-6">
-          {samplesAvailable ? <Card className="order-2 p-6">
+          {samplesAvailable ? <Card className={publicDemo ? "order-1 p-6" : "order-2 p-6"}>
             <div className="flex flex-col justify-between gap-4 md:flex-row md:items-start">
               <div>
                 <div className="inline-flex items-center gap-2 rounded-full border border-[#0f766e]/40 bg-[#0f766e]/10 px-3 py-1 text-xs font-semibold uppercase tracking-normal text-[#0f766e]">
@@ -247,7 +267,7 @@ export function NewReviewForm() {
                 </p>
               </div>
             </div>
-            <div className="mt-5 grid gap-3 lg:grid-cols-3">
+            <div className="mt-5 grid gap-3 sm:grid-cols-2">
               {sampleReviews.map((sample) => (
                 <div key={sample.sample} className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-4">
                   <p className="text-xs font-semibold uppercase tracking-normal text-[#2563eb]">{sample.badge}</p>
@@ -268,7 +288,7 @@ export function NewReviewForm() {
             </div>
           </Card> : null}
 
-          <Card className="order-1 p-6">
+          {uploadsAvailable && <Card className={publicDemo ? "order-2 p-6" : "order-1 p-6"}>
             <div className="mb-6 flex items-center gap-3">
               <span className="flex h-11 w-11 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface-muted)]">
                 <FileJson className="h-5 w-5 text-[#0f766e]" />
@@ -402,7 +422,7 @@ export function NewReviewForm() {
                 </label>
               </div>
 
-              <div className="rounded-lg border border-[#2b3d58] bg-[var(--surface-muted)] p-4">
+              {githubAvailable && <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-4">
                 <div className="mb-4">
                   <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                     <GitPullRequest className="h-4 w-4 text-[#2563eb]" />
@@ -450,22 +470,22 @@ export function NewReviewForm() {
                   <span className="text-xs text-slate-500">Live context requires a configured server-side GitHub credential.</span>
                 </div>
                 {prContext ? <GitHubContextPreview context={prContext} /> : null}
-              </div>
+              </div>}
 
               <div className="flex flex-wrap items-center gap-3">
                 <Button type="submit" disabled={submitting || launchingSample !== null || Boolean(uploadError) || !canCreateReview} aria-busy={submitting}>
-                  {submitting ? "Creating review..." : "Run uploaded plan review"}
+                  {submitting ? "Creating review..." : executionMode === "sandbox_plan" ? "Run sandbox review" : "Run uploaded plan review"}
                 </Button>
                 <span className="text-xs text-slate-500">{file || executionMode === "sandbox_plan" ? "You will be taken to live graph progress after creation." : "Choose a plan JSON first."}</span>
               </div>
             </form>
-          </Card>
+          </Card>}
         </div>
 
         <div className="min-w-0 space-y-4">
           <Card className="p-5">
             <div className="flex items-start gap-3">
-              <AlertTriangle className="mt-1 h-5 w-5 text-amber-300" />
+              <AlertTriangle className="mt-1 h-5 w-5 shrink-0 text-amber-700" />
               <div>
                 <h2 className="text-base font-semibold text-slate-950">Plan privacy</h2>
                 <p className="mt-2 text-sm leading-6 text-slate-600">
@@ -476,7 +496,7 @@ export function NewReviewForm() {
           </Card>
           <Card className="p-5">
             <div className="flex items-start gap-3">
-              <ShieldCheck className="mt-1 h-5 w-5 text-[#0f766e]" />
+              <ShieldCheck className="mt-1 h-5 w-5 shrink-0 text-[#0f766e]" />
               <div>
                 <h2 className="text-base font-semibold text-slate-950">What happens after submit</h2>
                 <div className="mt-4 space-y-3">
@@ -490,14 +510,13 @@ export function NewReviewForm() {
               </div>
             </div>
           </Card>
-          <Card className="p-5">
+          {uploadsAvailable && <Card className="p-5">
             <h2 className="text-base font-semibold text-slate-950">Generate a plan file</h2>
             <pre className="mt-4 overflow-x-auto rounded-md border border-[var(--border)] bg-[var(--surface-muted)] p-4 text-xs leading-6 text-slate-700">
 {`terraform plan -out=tfplan.binary
 terraform show -json tfplan.binary > tfplan.json`}
             </pre>
-          </Card>
-          <DeploymentStatusPanel />
+          </Card>}
         </div>
       </div>
     </div>

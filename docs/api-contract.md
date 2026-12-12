@@ -4,10 +4,11 @@ Base URL: `http://localhost:8000`
 
 Auth:
 
-- `AUTH_MODE=dev`: optional local headers are accepted for demos.
-- `AUTH_MODE=cognito`: every API route except `POST /api/v1/github/webhook` requires `Authorization: Bearer <Cognito access token or ID token>`.
+- Local `AUTH_MODE=dev`: optional development headers. Refused in private production.
+- `PUBLIC_DEMO_MODE=true`: send a random 16-byte secret as 32 lowercase hex characters in `X-TerraGate-Demo-Session`. The web client generates this once per tab session. Keep it out of logs and URLs. Missing or invalid keys return 401. Other sessions cannot access the run by ID. Optional `X-TerraGate-Demo-Actor` selects simulated `reviewer` (default) or `approver` within that session. Ordinary dev headers are ignored.
+- `AUTH_MODE=cognito`: user-scoped API routes require a Cognito bearer token and active membership. Health, readiness and sample catalog are public. GitHub webhooks require a signature.
 
-Dev auth headers:
+Local dev auth headers:
 
 - `X-TerraGate-User-Email`: optional actor email.
 - `X-TerraGate-User-Name`: optional actor display name.
@@ -51,7 +52,7 @@ Returns the current authenticated actor:
 
 Returns non-secret capability state for the active deployment. The UI uses this response instead of hard-coded integration status. It reports whether GitHub writes are live, mocked, or unavailable; whether sandbox execution and Infracost are active; the auth and execution modes; optional AI/tracing state; and any public-demo upload limit. The endpoint never returns tokens, connection strings, private keys, or credential values.
 
-This endpoint follows the same authentication boundary as the rest of `/api/v1`.
+This endpoint requires a user session. `uploads_enabled` and `max_upload_bytes` describe the upload path. An unknown policy pack, unsupported environment or incomplete PR tuple returns 422 during review creation.
 
 ## POST /api/v1/terraform-reviews
 
@@ -117,7 +118,7 @@ Returns bundled sample plans that can be launched without uploading a file. This
 
 ## POST /api/v1/demo/terraform-reviews
 
-Starts a review from a bundled sample Terraform plan. This exercises the same parser, redaction, policy, LangGraph, persistence, findings, report, and approval flow as uploaded plans. The endpoint is open when `PUBLIC_DEMO_MODE=true` or when running with local dev auth.
+Starts a review from a bundled sample using the normal review pipeline. Requires a demo session or local dev reviewer/admin. Disabled for private Cognito.
 
 Request:
 

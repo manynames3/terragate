@@ -55,10 +55,10 @@ class PolicyPack:
 
 
 def load_policy_pack(name: str | None) -> PolicyPack:
-    profile = (name or "default").strip() or "default"
-    path = POLICY_PACK_DIR / f"{profile}.json"
-    if not path.exists():
-        path = POLICY_PACK_DIR / "default.json"
+    profile = "default" if name is None else name
+    path = _policy_pack_path(profile)
+    if not path.is_file():
+        raise ValueError("Unknown policy profile. Select an installed policy pack.")
     payload = json.loads(path.read_text())
     return policy_pack_from_dict(payload, profile)
 
@@ -123,7 +123,7 @@ def save_policy_pack(name: str, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _policy_pack_path(name: str) -> Path:
-    if not POLICY_PACK_NAME_RE.match(name):
+    if not POLICY_PACK_NAME_RE.fullmatch(name):
         raise ValueError("Policy pack names may only contain letters, numbers, underscores, and dashes.")
     return POLICY_PACK_DIR / f"{name}.json"
 

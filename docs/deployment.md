@@ -60,7 +60,7 @@ The code supports GitHub token/App-style configuration, PR metadata reads, webho
 4. Configure `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY_PATH`, and `GITHUB_WEBHOOK_SECRET`.
 5. Run a PR opened/synchronized event and verify check status plus a review URL.
 
-The public demo keeps GitHub writes mocked by default.
+The public demo requires mocked GitHub writes. For the session-scoped release, follow the [paired API and web rollout checklist](public-demo.md#release-checklist) before sending traffic to either build.
 
 ## CI/CD Boundaries
 

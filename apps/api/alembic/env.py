@@ -62,6 +62,9 @@ def run_migrations_online() -> None:
         )
 
         with context.begin_transaction():
+            if connection.dialect.name == "postgresql":
+                # API and worker processes can start concurrently against the same schema.
+                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(82637421)")
             context.run_migrations()
 
 

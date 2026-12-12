@@ -184,7 +184,9 @@ def redacted_plan(run_id: str, db: Session = Depends(get_db), user: DevUser = De
     try:
         data = path.read_bytes()
     except FileNotFoundError:
-        raise HTTPException(status_code=410, detail="This plan artifact has expired from local storage. Upload a new plan to re-review.")
+        data = artifact.redacted_content
+        if data is None:
+            raise HTTPException(status_code=410, detail="This plan artifact has expired from local storage. Upload a new plan to re-review.")
     if sha256(data).hexdigest() != artifact.sha256:
         raise HTTPException(status_code=409, detail="Plan artifact integrity check failed. Re-review the original plan.")
     import json

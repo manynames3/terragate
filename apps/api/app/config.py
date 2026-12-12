@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -62,6 +62,17 @@ class Settings(BaseSettings):
     )
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @model_validator(mode="after")
+    def check_runtime(self):
+        if self.review_execution_mode not in {"inline", "background", "worker"}:
+            raise ValueError("REVIEW_EXECUTION_MODE must be inline, background or worker.")
+        if self.public_demo_mode and (
+            self.auth_mode.lower() != "dev" or self.public_demo_allow_live_github_reads
+            or not self.public_demo_mock_github_writes or not self.public_demo_disable_sandbox
+        ):
+            raise ValueError("Public demos require dev identities, simulated GitHub access and a disabled sandbox.")
+        return self
 
     @property
     def resolved_database_url(self) -> str:

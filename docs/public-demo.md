@@ -6,6 +6,15 @@ The cheapest useful hosted demo is Cloudflare Workers with OpenNext for the Next
 
 Live demo: [https://terragate.hangi87.workers.dev](https://terragate.hangi87.workers.dev)
 
+## Release checklist
+
+1. Back up PostgreSQL and verify the target database. Test `alembic upgrade head` with the API configuration. Revision `0010_redacted_evidence` adds a nullable binary column. Old artifacts are not backfilled.
+2. Stage both builds and restrict public traffic during cutover. The old browser lacks the required session header and the old API ignores it. Verify the gateway accepts both demo headers, including CORS preflights. Never mix the demo database with customer records.
+3. Open two independent browser sessions. A sample created in one must not appear in the other. Verify the second gets 404 for the first run. Test a simulated exception decision and mock comment. Old shared demo runs are deliberately inaccessible through the new session API.
+4. If verification fails, keep public access disabled. Roll back the pair together, leaving the additive column intact. Reopening the previous shared demo removes session isolation. Downgrading the database to `0009_review_workspace` drops saved evidence copies, so restore from backup if they are required.
+
+The session token is a bearer secret, not a customer login. The API stores a digest and pseudonymous actor IDs. Closing the tab does not purge the database. Prefer `PUBLIC_DEMO_ALLOW_UPLOADS=false` on anonymous deployments. Live GitHub reads/writes and sandbox execution are incompatible with public mode.
+
 ## Target Shape
 
 ```mermaid

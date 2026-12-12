@@ -3,12 +3,14 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
-from sqlalchemy import or_, select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.auth.dev import DevUser, get_current_user, require_role
@@ -21,7 +23,7 @@ from app.integrations.github import (
     GitHubPostResult,
     GitHubPRContext as GitHubPRContextData,
 )
-from app.integrations.langsmith import configure_langsmith
+from app.integrations.langsmith import record_review_trace
 from app.integrations.storage import FileSystemArtifactStore
 from app.models import (
     ApprovalModel,
@@ -165,6 +167,7 @@ def get_runtime_capabilities(_: DevUser = Depends(get_current_user)) -> RuntimeC
     return RuntimeCapabilities(
         environment=settings.app_env,
         public_demo=settings.public_demo_mode,
+        uploads_enabled=not settings.public_demo_mode or settings.public_demo_allow_uploads,
         auth_provider="cognito" if settings.auth_mode.lower() == "cognito" else "dev",
         review_execution_mode=settings.review_execution_mode,
         max_upload_bytes=settings.public_demo_max_upload_bytes if settings.public_demo_mode else None,
@@ -191,7 +194,9 @@ async def create_demo_terraform_review(
     request: DemoTerraformReviewRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
+    user: DevUser = Depends(get_current_user),
 ) -> TerraformReviewCreateResponse:
+    require_role(user, {"reviewer", "platform-admin"})
     settings = get_settings()
     if not settings.public_demo_mode and settings.auth_mode.lower() != "dev":
         raise HTTPException(
@@ -220,7 +225,7 @@ async def create_demo_terraform_review(
     run = await _create_and_queue_review(
         background_tasks=background_tasks,
         db=db,
-        user=None,
+        user=user,
         raw_bytes=raw_bytes,
         source_filename=sample["filename"],
         environment=request.environment or sample["environment"],
@@ -261,6 +266,8 @@ async def create_terraform_review(
     require_role(user, {"reviewer", "platform-admin"})
     settings = get_settings()
     terraform_execution = {"mode": "uploaded_plan"}
+    if execution_mode not in {"uploaded_plan", "sandbox_plan"}:
+        raise HTTPException(422, "Choose uploaded_plan or sandbox_plan.")
     source_filename = "tfplan.json"
     if execution_mode == "sandbox_plan":
         if settings.public_demo_mode and settings.public_demo_disable_sandbox:
@@ -295,7 +302,7 @@ async def create_terraform_review(
         source_filename = file.filename or "tfplan.json"
         try:
             raw_plan = json.loads(raw_bytes)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise HTTPException(status_code=400, detail="Uploaded file is not valid JSON.") from exc
 
     try:
@@ -364,6 +371,13 @@ async def create_terraform_review_from_json_upload(
     return TerraformReviewCreateResponse(run_id=run.id, status=run.status)
 
 
+def _validate_repo(owner: str | None, repo: str | None, number: int | None) -> None:
+    if not (re.fullmatch(r"[a-zA-Z0-9-]{1,39}", owner or "")
+            and re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", repo or "") and repo not in {".", ".."}
+            and number and 0 < number <= 2147483647):
+        raise HTTPException(422, "Provide a valid GitHub owner, repository name and positive PR number together.")
+
+
 @router.get("/github/pr-context", response_model=GitHubPRContext)
 async def get_github_pr_context(
     repo_owner: str = Query(..., min_length=1),
@@ -371,6 +385,7 @@ async def get_github_pr_context(
     pull_number: int = Query(..., ge=1),
     _user: DevUser = Depends(get_current_user),
 ) -> GitHubPRContext:
+    _validate_repo(repo_owner, repo_name, pull_number)
     settings = get_settings()
     if settings.public_demo_mode and not settings.public_demo_allow_live_github_reads:
         return GitHubPRContext(
@@ -381,7 +396,7 @@ async def get_github_pr_context(
         repo_name,
         pull_number,
     )
-    return GitHubPRContext(**context.to_dict())
+    return GitHubPRContext(**redact_github_patch_context(context.to_dict()))
 
 
 @router.post("/github/webhook", status_code=status.HTTP_202_ACCEPTED)
@@ -985,6 +1000,15 @@ async def _create_and_queue_review(
 ) -> RunModel:
     settings = get_settings()
     terraform_execution = {**terraform_execution, "source_filename": Path(source_filename).name[:255]}
+    try:
+        policy_pack = load_policy_pack(policy_profile).to_dict()
+    except ValueError as exc:
+        raise HTTPException(422, "Unknown or invalid policy profile. Select a configured policy pack.") from exc
+    environment = {"production": "prod", "development": "dev"}.get(environment, environment)
+    if environment not in {"dev", "staging", "prod"}:
+        raise HTTPException(422, "Choose dev, staging or prod for the environment.")
+    if any(v is not None for v in (repo_owner, repo_name, pull_number)):
+        _validate_repo(repo_owner, repo_name, pull_number)
     _ensure_user_record(db, user)
     run = RunModel(
         user_id=user.id if user else None,
@@ -1028,9 +1052,8 @@ async def _create_and_queue_review(
             "terraform_execution": _safe_execution_metadata(terraform_execution),
         },
     )
-    db.commit()
-    db.refresh(run)
-    db.refresh(raw_artifact)
+    # Workers must never see a queued job without its frozen policy and input references.
+    db.flush()
 
     input_artifacts = [{"id": raw_artifact.id, "type": raw_artifact.type, "uri": raw_uri}]
     repo_context = {
@@ -1073,7 +1096,7 @@ async def _create_and_queue_review(
         "input_artifacts": input_artifacts,
         "repo_context": repo_context,
         "policy_profile": policy_profile,
-        "policy_pack": load_policy_pack(policy_profile).to_dict(),
+        "policy_pack": policy_pack,
         "environment": environment,
         "cloud_provider": cloud_provider,
         "raw_plan_ref": raw_uri,
@@ -1087,6 +1110,7 @@ async def _create_and_queue_review(
     db.commit()
     if settings.review_execution_mode == "inline":
         _execute_review_job(run.id, execution_payload)
+        db.refresh(run)
     elif settings.review_execution_mode == "background":
         background_tasks.add_task(_execute_review_job, run.id, execution_payload)
     else:
@@ -1123,6 +1147,9 @@ def _persist_final_state(db: Session, run: RunModel, final_state: dict[str, Any]
                 type="terraform_plan_redacted",
                 storage_uri=redacted_uri,
                 sha256=final_state.get("redacted_plan_sha256", ""),
+                redacted_content=FileSystemArtifactStore(get_settings().artifact_root).read_verified(
+                    redacted_uri, final_state["redacted_plan_sha256"]
+                ),
                 redacted=True,
             )
         )
@@ -1244,7 +1271,7 @@ async def _fetch_and_store_github_context(
             redacted=True,
         )
     )
-    db.commit()
+    db.flush()
     return payload
 
 
@@ -1253,9 +1280,12 @@ def _execute_review_job(run_id: str, initial_state: dict[str, Any]) -> None:
     from app.graph.terraform_review.graph import stream_terraform_review
 
     with SessionLocal() as db:
-        run = db.scalar(select(RunModel).where(RunModel.id == run_id))
-        if not run:
+        started = db.execute(update(RunModel).where(
+            RunModel.id == run_id, RunModel.status == "queued"
+        ).values(status="running"))
+        if started.rowcount != 1:
             return
+        run = db.get(RunModel, run_id)
         job = db.scalar(
             select(ReviewJobModel)
             .where(ReviewJobModel.run_id == run_id)
@@ -1268,7 +1298,6 @@ def _execute_review_job(run_id: str, initial_state: dict[str, Any]) -> None:
         job.status = "running"
         job.started_at = datetime.now(timezone.utc)
         job.attempts += 1
-        run.status = "running"
         run.summary = "Terraform review is running."
         run.graph_progress = initial_state.get("graph_progress", [])
         _record_audit(
@@ -1285,9 +1314,9 @@ def _execute_review_job(run_id: str, initial_state: dict[str, Any]) -> None:
             state = {
                 **initial_state,
                 "raw_plan": raw_plan,
-                "trace_id": configure_langsmith(settings),
             }
             _record_github_check(db, run, status="in_progress", summary="TerraGate Terraform review started.")
+            db.commit()
             final_state: dict[str, Any] = {}
             for state_update in stream_terraform_review(state):
                 final_state = state_update
@@ -1296,14 +1325,18 @@ def _execute_review_job(run_id: str, initial_state: dict[str, Any]) -> None:
                     run.graph_progress = progress
                     db.add(run)
                     db.commit()
+            final_state["trace_id"] = record_review_trace(
+                settings, run_id, job.started_at, len(final_state.get("merged_findings", []))
+            )
             _persist_final_state(db, run, final_state)
+            db.flush()
             job.status = "completed"
             job.completed_at = datetime.now(timezone.utc)
             _record_github_check(
                 db,
                 run,
                 status="completed",
-                conclusion=_github_conclusion(run.risk_level),
+                conclusion="failure" if policy_decision(run, [])["blocking_findings"] else _github_conclusion(run.risk_level),
                 summary=run.summary,
             )
             _record_audit(db, action="review.completed", run_id=run_id, target_id=job.id)
@@ -1316,11 +1349,14 @@ def _execute_review_job(run_id: str, initial_state: dict[str, Any]) -> None:
                 metadata={"policy_pack": final_state.get("policy_pack", {})},
             )
         except Exception as exc:
+            db.rollback()
+            error_type = type(exc).__name__
+            logging.getLogger("terragate.review").error("Review %s failed (%s)", run_id, error_type)
             job.status = "failed"
-            job.error = str(exc)
+            job.error = error_type
             job.completed_at = datetime.now(timezone.utc)
             run.status = "failed"
-            run.summary = f"Terraform review failed: {exc}"
+            run.summary = f"Review failed. Check the plan and retry or contact support with run ID {run_id}."
             run.completed_at = datetime.now(timezone.utc)
             _record_github_check(
                 db,
@@ -1329,7 +1365,7 @@ def _execute_review_job(run_id: str, initial_state: dict[str, Any]) -> None:
                 conclusion="failure",
                 summary=run.summary,
             )
-            _record_audit(db, action="review.failed", run_id=run_id, target_id=job.id, metadata={"error": str(exc)})
+            _record_audit(db, action="review.failed", run_id=run_id, target_id=job.id, metadata={"error_type": error_type})
         db.add(job)
         db.add(run)
         db.commit()
@@ -1368,6 +1404,13 @@ def _record_github_check(
             external_id=run.id,
         )
     else:
+        check_id = None
+        if status == "completed":
+            previous = db.scalar(select(GitHubCheckModel.external_id).where(
+                GitHubCheckModel.run_id == run.id, GitHubCheckModel.status == "in_progress"
+            ).order_by(GitHubCheckModel.created_at.desc()))
+            if previous and previous.isdigit():
+                check_id = int(previous)
         try:
             result = _run_async(
                 _github_client(settings).create_check_run(
@@ -1378,6 +1421,7 @@ def _record_github_check(
                     conclusion=conclusion,
                     summary=summary,
                     external_id=run.id,
+                    check_run_id=check_id,
                 )
             )
         except Exception:
@@ -1405,14 +1449,6 @@ def _record_github_check(
 def _scope_run_query(query: Any, user: DevUser | None) -> Any:
     if not user:
         return query
-    settings = get_settings()
-    if settings.public_demo_mode and user.org_id == "dev":
-        return query.where(
-            or_(
-                RunModel.org_id == "dev",
-                RunModel.org_id == "public-demo",
-            )
-        )
     if user.org_id:
         return query.where(RunModel.org_id == user.org_id)
     if user.id:

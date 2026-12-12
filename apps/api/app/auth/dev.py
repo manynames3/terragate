@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Annotated, Any
@@ -67,11 +69,24 @@ async def get_current_user(
     x_cloudops_user_email: Annotated[str | None, Header(alias="X-CloudOps-User-Email")] = None,
     x_cloudops_user_name: Annotated[str | None, Header(alias="X-CloudOps-User-Name")] = None,
     x_cloudops_role: Annotated[str | None, Header(alias="X-CloudOps-Role")] = None,
+    demo_session: Annotated[str | None, Header(alias="X-TerraGate-Demo-Session")] = None,
+    demo_actor: Annotated[str, Header(alias="X-TerraGate-Demo-Actor")] = "reviewer",
     settings: Settings = Depends(get_settings),
 ) -> DevUser:
     if settings.auth_mode.lower() == "cognito":
         return enforce_membership(await _get_cognito_user(authorization, settings))
-    if settings.app_env.lower() in {"production", "prod"} and not settings.public_demo_mode:
+    if settings.public_demo_mode:
+        if not demo_session or not re.fullmatch(r"[a-f0-9]{32}", demo_session):
+            raise HTTPException(401, "Demo session missing or invalid. Reload TerraGate to start a session.")
+        if demo_actor not in {"reviewer", "approver"}:
+            raise HTTPException(400, "Choose a demo reviewer or approver.")
+        # Only the digest is persisted. Never accept user-supplied orgs, roles or emails here.
+        digest = hashlib.sha256(demo_session.encode()).hexdigest()
+        subject = f"demo-{digest[:32]}-{demo_actor}"
+        role = ROLE_PLATFORM_ADMIN if demo_actor == "approver" else ROLE_REVIEWER
+        return DevUser(id=subject, email=f"{subject}@example.invalid", name=f"Demo {demo_actor}",
+                       org_id=f"demo-{digest}", role=role, groups=[role])
+    if settings.app_env.lower() in {"production", "prod"}:
         raise HTTPException(status_code=503, detail="Private production deployments require Cognito authentication.")
     return _get_dev_user(
         x_terragate_user_email or x_cloudops_user_email,

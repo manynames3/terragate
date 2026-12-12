@@ -119,6 +119,7 @@ class AuthUser(BaseModel):
 class RuntimeCapabilities(BaseModel):
     environment: str
     public_demo: bool
+    uploads_enabled: bool
     auth_provider: Literal["dev", "cognito"]
     review_execution_mode: str
     max_upload_bytes: int | None = None

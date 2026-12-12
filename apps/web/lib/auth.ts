@@ -50,9 +50,27 @@ export function getStoredAuthSession(): AuthSession | null {
 }
 
 export function getAuthHeaders(): Record<string, string> {
+  if (!isCognitoAuthEnabled() && typeof window !== "undefined") {
+    const key = "terragate.demo.session";
+    let token = sessionStorage.getItem(key);
+    if (!token || !/^[a-f0-9]{32}$/.test(token)) {
+      token = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+      sessionStorage.setItem(key, token);
+    }
+    return { "X-TerraGate-Demo-Session": token, "X-TerraGate-Demo-Actor": demoActor() };
+  }
   const session = getStoredAuthSession();
   // Cognito ID tokens carry organization attributes; ordinary access tokens do not.
   return session ? { Authorization: `Bearer ${session.idToken || session.accessToken}` } : {};
+}
+
+export function demoActor() {
+  return sessionStorage.getItem("terragate.demo.actor") === "approver" ? "approver" : "reviewer";
+}
+
+export function switchDemoActor() {
+  sessionStorage.setItem("terragate.demo.actor", demoActor() === "reviewer" ? "approver" : "reviewer");
+  window.location.reload();
 }
 
 export async function startCognitoLogin(): Promise<void> {

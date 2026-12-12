@@ -12,7 +12,7 @@ The first vertical slice improves review correctness, evidence inspection, scope
 | Policy provenance | Immutable evaluated inputs per review; SHA-256 content identifier | Global JSON policy files, not organization-owned approved revisions |
 | Exceptions | Finding + exact snapshot scope, justification, expiry, different-admin decision, revocation, audit | Do not authorize deployment, reduce raw risk, or synchronize GitHub checks |
 | Private auth | Cognito issuer/signature/expiry/client validation + active persisted subject/org/role membership | Operator provisioning, no invitations or organization management UI; no PostgreSQL RLS |
-| Storage | Scoped redacted-plan API, root checks, SHA-256 integrity, private file/directory permissions, fixed raw filename | No S3/KMS, customer retention, deletion, or persistent Lambda artifacts |
+| Storage | Scoped redacted plan, database fallback for new resource changes, root and SHA-256 checks, private file permissions | No S3/KMS, retention policy or automatic deletion |
 | Operations | Request IDs, sanitized JSON failure logs, liveness/database readiness; artifact preflight failures persist failed state and check transport failures preserve assessment | No new alarms, service SLOs, worker lease recovery, or exactly-once GitHub writes |
 | GitHub | Existing credential-dependent adapters; webhook HMAC required, otherwise disabled | Installation ownership, repository registration, trusted CI artifact ingestion, delivery dedupe and revision reconciliation remain incomplete |
 
@@ -46,7 +46,7 @@ New deterministic findings capture a hash of the policy engine, cost/blast-radiu
 
 Plans redact secret-like keys, Terraform `before_sensitive`/`after_sensitive` masks, sensitive planned values, and sensitive outputs. Known after-state does not fall back to old before-state. Unknown or redacted policy inputs produce explicit verification-required evidence with low confidence instead of a confirmed failure or pass. Partial nested inputs are conservatively treated as uncertain; full before-versus-after risk classification remains future work.
 
-The plan endpoint serves only a scoped, saved **redacted** artifact. It verifies the configured root and SHA-256 digest; expired files return 410 and modified files return 409. There is no raw-artifact download endpoint. Do not interpret redaction as a guarantee that all secrets embedded in arbitrary free-form strings are detected.
+The plan endpoint serves only scoped **redacted** changes. It checks the configured root and SHA-256 digest. A missing file falls back to the database projection if present. Missing legacy evidence returns 410. Digest mismatches return 409 even if a backup exists. There is no raw-artifact download endpoint. Free-form strings may still contain unmarked secrets.
 
 ## Migration And Private Auth Setup
 

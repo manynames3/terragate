@@ -24,6 +24,23 @@ import {
   SeverityBadge,
 } from "@/components/ui";
 
+type Review = ReviewPage["items"][number];
+
+function reviewTitle(run: Review) {
+  if (run.repo_owner && run.repo_name) return `${run.repo_owner}/${run.repo_name}${run.pull_number ? " #" + run.pull_number : ""}`;
+  return run.terraform_execution.sample
+    ? `${run.terraform_execution.sample.replaceAll("-", " ")} sample`
+    : run.terraform_execution.source_filename || "Uploaded Terraform plan";
+}
+
+function reviewSummary(run: Review) {
+  if (run.assessment_state !== "assessed") return run.status.replaceAll("_", " ");
+  const counts = ["critical", "high", "medium", "low", "info"]
+    .filter(level => run.severity_counts[level] > 0)
+    .map(level => `${run.severity_counts[level]} ${level}`);
+  return counts.join(" · ") || "No findings";
+}
+
 export function ReviewWorkspace() {
   const params = useSearchParams();
   const router = useRouter();
@@ -38,6 +55,7 @@ export function ReviewWorkspace() {
   const query = params.toString();
   const offset = Math.max(0, Number(params.get("offset")) || 0);
   const status = params.get("status") ?? "attention";
+  const unfiltered = status === "all" && [...params.keys()].every(key => key === "status");
 
   function filter(key: string, value: string) {
     const next = new URLSearchParams(query);
@@ -56,7 +74,7 @@ export function ReviewWorkspace() {
     const filters = Object.fromEntries(new URLSearchParams(query));
     filters.status ??= "attention";
     listReviews(filters, controller.signal)
-      .then(setPage)
+      .then(result => { if (!controller.signal.aborted) setPage(result); })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
       })
@@ -88,7 +106,7 @@ export function ReviewWorkspace() {
             Workspace / Reviews
           </p>
           <h1 className="text-2xl font-semibold text-slate-950">
-            Reviews requiring attention
+            {status === "attention" ? "Reviews requiring attention" : "Terraform reviews"}
           </h1>
           <p className="mt-2 text-sm text-slate-600">
             Infrastructure changes, evidence, and decisions.
@@ -235,16 +253,17 @@ export function ReviewWorkspace() {
           {page.items.length === 0 ? (
             <div className="p-6">
               <EmptyState
-                title="No matching reviews"
-                body="Change the filters or upload a Terraform plan to start a review."
+                title={unfiltered ? "No reviews yet" : !query ? "Nothing needs your attention" : "No matching reviews"}
+                body={unfiltered || !query ? "Start a review to check a Terraform plan for risks before merge." : "Change the filters to see other reviews."}
               />
-              <div className="mt-4 flex justify-center">
-                <Button
+              <div className="mt-4 flex flex-wrap justify-center gap-3">
+                {unfiltered || !query ? <Link href="/reviews/new" className="inline-flex min-h-10 items-center rounded-md bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800">Start a review</Link> : null}
+                {!unfiltered && <Button
                   variant="secondary"
                   onClick={() => router.replace(`${pathname}?status=all`)}
                 >
                   Show all reviews
-                </Button>
+                </Button>}
               </div>
             </div>
           ) : (
@@ -296,12 +315,7 @@ export function ReviewWorkspace() {
                                 href={`/runs/${run.id}`}
                                 className="font-semibold text-slate-900 hover:text-teal-700"
                               >
-                                {run.repo_owner && run.repo_name
-                                  ? `${run.repo_owner}/${run.repo_name}${run.pull_number ? ` #${run.pull_number}` : ""}`
-                                  : run.terraform_execution.sample
-                                    ? `${run.terraform_execution.sample.replaceAll("-", " ")} sample`
-                                    : run.terraform_execution.source_filename ||
-                                      "Uploaded Terraform plan"}
+                                {reviewTitle(run)}
                               </Link>
                               <p className="mt-1 truncate font-mono text-[11px] text-slate-500">
                                 {run.reviewed_head_sha
@@ -309,8 +323,8 @@ export function ReviewWorkspace() {
                                   : ""}
                                 {run.id}
                               </p>
-                              <p className="mt-1 truncate text-xs text-slate-500">
-                                {run.summary}
+                              <p className="mt-1 text-xs text-slate-600">
+                                {reviewSummary(run)}
                               </p>
                             </div>
                           </div>
@@ -355,19 +369,17 @@ export function ReviewWorkspace() {
                   >
                     <div className="flex justify-between gap-3">
                       <span className="min-w-0 break-words text-sm font-semibold">
-                        {run.repo_owner && run.repo_name
-                          ? `${run.repo_owner}/${run.repo_name} #${run.pull_number || ""}`
-                          : run.terraform_execution.source_filename ||
-                            "Terraform plan review"}
+                        {reviewTitle(run)}
                       </span>
                       <PolicyBadge decision={run.policy_decision} />
                     </div>
                     <p className="mt-2 break-all font-mono text-xs text-slate-500">
                       {run.id}
                     </p>
+                    <p className="mt-2 text-xs text-slate-600">{reviewSummary(run)}</p>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <Badge>{run.environment}</Badge>
-                      <SeverityBadge severity={run.risk_level} />
+                      <SeverityBadge severity={run.risk_score === null ? run.assessment_state : run.risk_level} />
                       <span className="text-xs text-slate-500">
                         {formatDate(run.completed_at || run.created_at)}
                       </span>
