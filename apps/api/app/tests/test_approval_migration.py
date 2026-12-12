@@ -1,21 +1,41 @@
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import DateTime, Integer, JSON, MetaData, create_engine, select
+from sqlalchemy.schema import CreateSchema, DropSchema
 
 
-@pytest.mark.parametrize("postgres_url", [None] + ([os.environ["TEST_POSTGRES_URL"]] if os.environ.get("TEST_POSTGRES_URL") else []),
-                         ids=lambda url: "postgresql" if url else "sqlite")
+@pytest.fixture(params=[None] + ([os.environ["TEST_POSTGRES_URL"]] if os.environ.get("TEST_POSTGRES_URL") else []),
+                ids=lambda url: "postgresql" if url else "sqlite")
+def postgres_url(request):
+    if not request.param:
+        yield None
+        return
+    # Isolate legacy rows and Alembic's version table on every invocation.
+    engine = create_engine(request.param)
+    schema = f"migration_test_{uuid4().hex}"
+    with engine.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    try:
+        url = engine.url.update_query_dict({"options": f"-csearch_path={schema}"})
+        yield url.render_as_string(hide_password=False)
+    finally:
+        with engine.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        engine.dispose()
+
+
 def test_existing_runs_and_legacy_patches_survive_provenance_upgrade(tmp_path, postgres_url) -> None:
     api_root = Path(__file__).resolve().parents[2]
     config = Config(str(api_root / "alembic.ini"))
     config.set_main_option("script_location", str(api_root / "alembic"))
     url = postgres_url or f"sqlite:///{tmp_path / 'legacy.db'}"
-    config.set_main_option("sqlalchemy.url", url)
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     command.upgrade(config, "0007_run_org_scope")
     engine = create_engine(url)
     metadata = MetaData()
@@ -47,6 +67,7 @@ def test_existing_runs_and_legacy_patches_survive_provenance_upgrade(tmp_path, p
     command.upgrade(config, "head")
     upgraded = MetaData()
     upgraded.reflect(bind=engine)
+    assert upgraded.tables["artifacts"].c.redacted_content.nullable
     with engine.connect() as connection:
         run = connection.execute(select(upgraded.tables["runs"])).mappings().one()
         patch = connection.execute(select(upgraded.tables["fix_patches"])).mappings().one()

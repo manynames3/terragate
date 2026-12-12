@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from uuid import uuid4
@@ -42,6 +43,14 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc: RequestValidationError):
+    # Validation inputs may include complete plans or backend credentials.
+    error = exc.errors()[0]
+    field = ".".join(map(str, error["loc"][:2]))
+    return JSONResponse(status_code=422, content={"detail": f"Invalid or missing value for {field}."})
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -67,6 +76,7 @@ async def request_context(request, call_next):
             "method": request.method, "route": getattr(request.scope.get("route"), "path", "unmatched"), "error_type": type(exc).__name__}))
         response = JSONResponse(status_code=500, content={"detail": "The request failed. Retry or contact your administrator with the trace ID.", "trace_id": trace_id})
     response.headers["X-Request-ID"] = trace_id
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 

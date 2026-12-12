@@ -8,6 +8,7 @@ import { AuthSessionButton } from "@/components/auth-session-button";
 import { TerraGateBrand } from "@/components/terragate-brand";
 import { cx } from "@/lib/format";
 import { getRuntimeCapabilities } from "@/lib/api";
+import { demoActor, switchDemoActor } from "@/lib/auth";
 import type { RuntimeCapabilities } from "@/types/api";
 
 const nav = [
@@ -72,7 +73,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <NavLinks pathname={pathname} />
         </div>
         <div className="border-t border-[#24324a] p-4">
-          <AuthSessionButton compact />
+          {capabilities?.public_demo ? <DemoIdentity /> : <AuthSessionButton compact />}
         </div>
       </aside>
 
@@ -118,7 +119,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
             <NavLinks pathname={pathname} mobile />
             <div className="mt-auto border-t border-[#24324a] p-4">
-              <AuthSessionButton />
+              {capabilities?.public_demo ? <DemoIdentity /> : <AuthSessionButton />}
             </div>
           </aside>
         </div>
@@ -126,12 +127,25 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <main id="main-content" tabIndex={-1} className="min-w-0 outline-none lg:pl-64">
         <div className="mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3 text-xs text-slate-500" role="status">
-            <span>{capabilityError ? "Environment capabilities unavailable" : capabilities ? capabilities.public_demo ? "Public demo · shared sample workspace" : capabilities.auth_provider === "dev" ? "Development workspace · not customer authentication" : "Private organization workspace" : "Checking environment..."}</span>
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3 text-xs text-slate-600" role="status">
+            <span>{capabilityError ? "Environment capabilities unavailable" : capabilities ? capabilities.public_demo ? "Public demo · session scoped · use sample data only" : capabilities.auth_provider === "dev" ? "Development workspace · not customer authentication" : "Private organization workspace" : "Checking environment..."}</span>
             <span>{capabilities ? capabilities.github_writes === "mocked" ? "GitHub writes mocked" : capabilities.github_writes === "live" ? "Live GitHub credentials configured" : "GitHub writes unavailable" : "Capabilities not yet verified"}</span>
           </div>{children}
         </div>
       </main>
+    </div>
+  );
+}
+
+function DemoIdentity() {
+  const actor = demoActor();
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="font-semibold text-slate-100">Demo {actor}</p>
+      <p className="text-xs leading-5 text-slate-400">Simulated roles in this tab only. Switching reloads the page.</p>
+      <button type="button" className="min-h-10 text-sm font-medium text-teal-300 hover:underline" onClick={switchDemoActor}>
+        Switch to demo {actor === "reviewer" ? "approver" : "reviewer"}
+      </button>
     </div>
   );
 }

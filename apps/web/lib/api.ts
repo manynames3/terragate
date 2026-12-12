@@ -21,9 +21,13 @@ export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://loca
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
+  const timeout = AbortSignal.timeout(init?.body instanceof FormData ? 180_000 : 45_000);
+  const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  let payload: unknown;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       ...init,
+      signal,
       headers: {
         ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
         ...getAuthHeaders(),
@@ -31,7 +35,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       },
       cache: "no-store"
     });
+    payload = await response.json().catch(error => {
+      if (response.ok || signal.aborted) throw error;
+      return null;
+    });
   } catch (error) {
+    if (timeout.aborted) {
+      throw new Error(init?.method && init.method !== "GET"
+        ? "The request timed out. Check the review or audit log before retrying to avoid a duplicate action."
+        : "The API took too long to respond. Refresh to try again.");
+    }
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new Error("The request was cancelled before TerraGate received a response.");
     }
@@ -39,19 +52,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   if (!response.ok) {
-    const payload = await response.json().catch(() => null) as { detail?: unknown; message?: unknown; trace_id?: unknown } | null;
-    const detail = formatApiError(payload?.detail ?? payload?.message);
+    const problem = payload as { detail?: unknown; message?: unknown; trace_id?: unknown } | null;
+    const detail = formatApiError(problem?.detail ?? problem?.message);
     if (response.status === 401) {
       throw new Error(detail || "Your session is missing or expired. Sign in again and retry.");
     }
     if (response.status === 403) {
       throw new Error(detail || "Your account does not have permission to perform this action.");
     }
-    const trace = typeof payload?.trace_id === "string" ? payload.trace_id : response.headers.get("X-Request-ID");
+    const trace = typeof problem?.trace_id === "string" ? problem.trace_id : response.headers.get("X-Request-ID");
     const reference = response.status >= 500 && trace && /^[a-f0-9]{32}$/.test(trace) ? ` Reference: ${trace}.` : "";
     throw new Error((detail || response.statusText || `Request failed with status ${response.status}.`) + reference);
   }
-  return response.json() as Promise<T>;
+  return payload as T;
 }
 
 function formatApiError(detail: unknown): string | null {

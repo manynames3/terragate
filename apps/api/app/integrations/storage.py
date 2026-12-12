@@ -34,11 +34,14 @@ class FileSystemArtifactStore:
         payload = json.dumps(data, indent=2, sort_keys=True).encode("utf-8")
         return self.write_bytes(run_id, name, payload)
 
-    def read_json(self, storage_uri: str, expected_sha256: str | None = None) -> Any:
+    def read_verified(self, storage_uri: str, expected_sha256: str | None = None) -> bytes:
         path = Path(storage_uri).resolve()
         if not path.is_relative_to(self.root.resolve()):
             raise ValueError("Artifact path is outside the configured store.")
         data = path.read_bytes()
         if expected_sha256 and hashlib.sha256(data).hexdigest() != expected_sha256:
             raise ValueError("Artifact integrity check failed.")
-        return json.loads(data)
+        return data
+
+    def read_json(self, storage_uri: str, expected_sha256: str | None = None) -> Any:
+        return json.loads(self.read_verified(storage_uri, expected_sha256))

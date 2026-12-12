@@ -2,7 +2,15 @@
 
 ## TL;DR
 
-The repo has backend tests, focused frontend regressions, static checks, and a checked-in local browser smoke test. CI validates SQLite migrations plus PostgreSQL 17 legacy-data preservation, backend tests, frontend test/type/lint/build, Cloudflare route rendering in `workerd`, and Terraform fmt/validate. The full browser journey is not yet part of CI and does not prove private integration readiness.
+The CI definition includes SQLite and PostgreSQL 17 migration tests, backend and frontend checks, a production dependency audit, Cloudflare runtime probes, a loopback browser journey and Terraform validation. Passing local tests does not verify a hosted deployment.
+
+## Release candidate
+
+Local checks on 2026-12-12 with the repository fixtures:
+
+- 108 backend tests passed with PostgreSQL 17 enabled for migration preservation. Other API tests used SQLite. The PostgreSQL fixture needs schema creation rights on a disposable test database and drops its unique test schema after each run.
+- Five frontend tests, TypeScript, ESLint, Next.js 16.4.5 build and OpenNext 1.21.0 local Worker probes passed. The Worker served four route shells and the logo. Chromium exercised new-session isolation, mobile sample launch, fixture uploads via API, evidence, simulated decisions and posting. No browser page errors were recorded.
+- A clean frontend install reported zero npm advisories. The Terser override updates the version pinned by the build tool. Revisit when the upstream pin moves. A fresh Python 3.12 install passed all 108 tests and `pip-audit` reported no known advisories. Rebuild the environment from requirements instead of upgrading in place, which left an unused vulnerable `orjson` package in an older test environment. These results apply only to the tested dependency sets. Recheck before release.
 
 ## Workspace Validation Record
 
@@ -103,9 +111,9 @@ Use an **isolated local database/artifact directory**, no external credentials, 
 Run from `apps/web`:
 
 ```bash
-npm exec --yes --package=playwright -- playwright install chromium
+npm exec --yes --package=playwright@1.66.0 -- playwright install chromium --only-shell
 SMOKE_WEB=http://localhost:3040 SMOKE_API=http://localhost:8010 \
-  npm exec --yes --package=playwright -- node e2e/review-workspace.cjs
+  npm exec --yes --package=playwright@1.66.0 -- node e2e/review-workspace.cjs
 ```
 
 Playwright is temporary tooling, not a new application dependency. The test refuses non-loopback endpoints and a non-demo API. It creates real local fixture reviews, checks the API's assessment/draft/download, requests an exception, uses a separate dev identity to accept it, verifies unchanged raw risk and separate comment approval, performs a mock post, and inspects audit records. It also tests navigation, empty/error/stale states, row keyboard activation, mobile menu Escape/focus return and page overflow at 1440, 834, and 390px widths.
@@ -135,6 +143,6 @@ terraform validate
 
 ## Gaps
 
-- Run the checked-in browser smoke reproducibly in CI; add deeper runbook-progress, private-login, webhook replay and worker recovery cases.
+- Verify the new browser job on a hosted runner. Add runbook-progress, private-login, webhook replay and worker recovery cases.
 - Add contract tests for the Cloudflare-hosted frontend against the deployed API.
 - Add infrastructure policy scanning if a project dependency such as Checkov or TFLint is adopted.

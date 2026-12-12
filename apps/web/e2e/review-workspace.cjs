@@ -23,12 +23,7 @@ const output =
   process.env.SMOKE_SCREENSHOTS ||
   "/private/tmp/terragate-enterprise-screenshots";
 const requester = {
-  "X-TerraGate-User-Email": "workspace-requester@example.test",
-  "X-TerraGate-Role": "reviewer",
-};
-const approver = {
-  "X-TerraGate-User-Email": "workspace-approver@example.test",
-  "X-TerraGate-Role": "platform-admin",
+  "X-TerraGate-Demo-Session": require("node:crypto").randomBytes(16).toString("hex"),
 };
 async function json(endpoint, init = {}) {
   const result = await fetch(api + endpoint, {
@@ -106,11 +101,26 @@ async function screenshot(page, name, fullPage = false) {
   fs.mkdirSync(output, { recursive: true });
   const browser = await chromium.launch({ headless: true });
   try {
+    const visitor = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    visitor.setDefaultTimeout(15000);
+    await visitor.goto(web + "/overview?status=all");
+    await visitor.getByText("No reviews yet", { exact: true }).waitFor();
+    await visitor.getByRole("link", { name: "Start a review" }).click();
+    await visitor.getByRole("button", { name: "Launch baseline" }).waitFor();
+    assert.equal(await visitor.getByLabel("Pull request URL").count(), 0);
+    await noOverflow(visitor);
+    await screenshot(visitor, "new-mobile.png", true);
+    await visitor.getByRole("button", { name: "Launch baseline" }).click();
+    await visitor.waitForURL("**/runs/run_*");
+    await visitor.getByRole("navigation", { name: "Review sections" }).waitFor();
+    await visitor.close();
     const context = await browser.newContext({
       viewport: { width: 1440, height: 1000 },
       acceptDownloads: true,
-      extraHTTPHeaders: requester,
     });
+    await context.addInitScript((token) => {
+      sessionStorage.setItem("terragate.demo.session", token);
+    }, requester["X-TerraGate-Demo-Session"]);
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
     const errors = [];
@@ -198,13 +208,10 @@ async function screenshot(page, name, fullPage = false) {
         { exact: true },
       )
       .waitFor();
-    const second = await browser.newContext({
-      viewport: { width: 1440, height: 1000 },
-      extraHTTPHeaders: approver,
-    });
-    const admin = await second.newPage();
-    admin.setDefaultTimeout(30000);
+    const admin = page;
     await admin.goto(web + "/exceptions");
+    await admin.getByRole("button", { name: "Switch to demo approver" }).click();
+    await admin.getByRole("button", { name: "Switch to demo reviewer" }).waitFor();
     const requests = await json(`/exceptions?run_id=${id}`);
     const target = admin
       .locator("section")
@@ -231,6 +238,8 @@ async function screenshot(page, name, fullPage = false) {
     assert.equal(after.risk_score, before.risk_score);
     assert.equal(after.blocking_findings, before.blocking_findings - 1);
     assert.equal(after.approval_status, "pending");
+    await admin.getByRole("button", { name: "Switch to demo reviewer" }).click();
+    await admin.getByRole("button", { name: "Switch to demo approver" }).waitFor();
     await page.goto(web + `/runs/${id}#overview`);
     await page
       .getByRole("button", { name: "Approve comment", exact: true })
@@ -323,6 +332,7 @@ async function screenshot(page, name, fullPage = false) {
         {
           run_id: id,
           verified: [
+            "isolated new session and mobile baseline launch",
             "real upload/review",
             "keyboard queue navigation",
             "redacted plan evidence",

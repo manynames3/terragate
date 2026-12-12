@@ -2,6 +2,7 @@ from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import RetryPolicy
+from langsmith import tracing_context
 
 from app.config import get_settings
 from app.graph.terraform_review.nodes.approval import human_approval_gate
@@ -71,9 +72,12 @@ def build_terraform_review_graph():
 
 def run_terraform_review(initial_state: dict[str, Any]) -> dict[str, Any]:
     graph = build_terraform_review_graph()
-    return graph.invoke(initial_state)
+    # Graph inputs and intermediate states contain raw plan data.
+    with tracing_context(enabled=False):
+        return graph.invoke(initial_state)
 
 
 def stream_terraform_review(initial_state: dict[str, Any]):
     graph = build_terraform_review_graph()
-    yield from graph.stream(initial_state, stream_mode="values")
+    with tracing_context(enabled=False):
+        yield from graph.stream(initial_state, stream_mode="values")

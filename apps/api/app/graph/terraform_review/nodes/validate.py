@@ -23,7 +23,14 @@ def validate_and_redact(state: dict[str, Any]) -> dict[str, Any]:
         for path, _value in collect_sensitive_paths(raw_plan)
     ]
     store = FileSystemArtifactStore(Path(state["artifact_storage_dir"]))
-    redacted_uri, redacted_sha = store.write_json(state["run_id"], "tfplan.redacted.json", redacted)
+    # Keep the plan viewer independent of variables, outputs, configuration and prior state.
+    evidence = {"resource_changes": [
+        {"address": item.get("address"), "type": item.get("type"),
+         "change": {key: value for key, value in item["change"].items()
+                    if key in {"actions", "before", "after", "after_unknown"}}}
+        for item in redacted["resource_changes"]
+    ]}
+    redacted_uri, redacted_sha = store.write_json(state["run_id"], "tfplan.redacted.json", evidence)
     return {
         **mark_node(state, "validate_and_redact"),
         "redacted_plan": redacted,

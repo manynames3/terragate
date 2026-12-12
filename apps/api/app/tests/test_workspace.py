@@ -194,6 +194,101 @@ def test_worker_preflight_failure_does_not_leave_run_running(client, monkeypatch
     assert run["job"]["status"] == "failed"
 
 
+def test_worker_claim_and_duplicate_delivery(client, monkeypatch):
+    from app.config import get_settings
+    from app.routes.terraform_reviews import _execute_review_job
+    from app.worker import _claim_jobs
+
+    monkeypatch.setattr(get_settings(), "review_execution_mode", "worker")
+    run_id = create(client)
+    jobs = _claim_jobs("first", 100)
+    job = next(j for j in jobs if j.run_id == run_id)
+    assert job.payload["policy_pack"]["name"] == "default"
+    assert not _claim_jobs("second", 100)
+    _execute_review_job(run_id, job.payload)
+    _execute_review_job(run_id, job.payload)
+    run = client.get(f"/api/v1/runs/{run_id}").json()
+    assert run["job"]["attempts"] == 1
+    assert run["policy_decision"] == "blocked"
+    events = client.get(f"/api/v1/runs/{run_id}/audit-log").json()
+    assert sum(event["action"] == "review.completed" for event in events) == 1
+
+
+def test_evidence_survives_missing_local_file_but_rejects_corruption(client):
+    run_id = create(client)
+    url = f"/api/v1/runs/{run_id}/plan"
+    original = client.get(url)
+    assert original.status_code == 200 and "[REDACTED]" in original.text
+    with SessionLocal() as db:
+        artifacts = db.scalars(select(ArtifactModel).where(ArtifactModel.run_id == run_id)).all()
+        assert all(a.redacted_content is None for a in artifacts if not a.redacted)
+        redacted = next(a for a in artifacts if a.type == "terraform_plan_redacted")
+        Path(redacted.storage_uri).unlink()
+        assert client.get(url).json() == original.json()
+        redacted.redacted_content = b"{}"
+        db.commit()
+        assert client.get(url).status_code == 409
+        redacted.redacted_content = None
+        db.commit()
+        assert client.get(url).status_code == 410
+
+
+@pytest.mark.parametrize("invalid", [
+    {"policy_profile": "defualt"}, {"policy_profile": "../default"}, {"environment": "prdo"},
+    {"repo_owner": "owner"}, {"pull_number": -1},
+])
+def test_invalid_review_does_not_enqueue(client, invalid):
+    response = client.post("/api/v1/demo/terraform-reviews", json={"sample": "safe", **invalid})
+    assert response.status_code == 422
+
+
+def test_validation_does_not_echo_plan_or_credentials(client):
+    response = client.post("/api/v1/terraform-reviews/json", json={"backend_secret": "must-not-echo"})
+    assert response.status_code == 422
+    assert "must-not-echo" not in response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_trace_is_metadata_only_and_failure_does_not_block_review(client, monkeypatch):
+    from app.config import get_settings
+    from langsmith import get_tracing_context
+    from app.graph.terraform_review import graph
+
+    monkeypatch.setattr(get_settings(), "langsmith_api_key", "test-only")
+    monkeypatch.setattr(get_settings(), "langsmith_tracing", "true")
+    ingest = graph.ingest_plan
+    observed = []
+
+    def observe(state):
+        observed.append(get_tracing_context()["enabled"])
+        return ingest(state)
+
+    monkeypatch.setattr(graph, "ingest_plan", observe)
+    with patch("app.integrations.langsmith.Client") as client_type:
+        publish = client_type.return_value.create_run
+        publish.side_effect = RuntimeError("unavailable")
+        run_id = create(client)
+        run = client.get(f"/api/v1/runs/{run_id}").json()
+        assert run["status"] == "approval_pending" and run["trace_id"] is None
+        assert observed == [False]
+        assert publish.call_args.kwargs["inputs"] == {"run_id": run_id}
+        assert set(publish.call_args.kwargs["outputs"]) == {"finding_count"}
+
+
+def test_completed_review_reuses_persisted_check_and_fails_on_blockers(client, monkeypatch):
+    from app.integrations.github import GitHubCheckResult, GitHubClient
+    transitions = []
+
+    async def publish(self, *args, **kwargs):
+        transitions.append((kwargs["status"], kwargs["check_run_id"], kwargs["conclusion"]))
+        return GitHubCheckResult(posted=True, mock=False, status=kwargs["status"],
+                                 conclusion=kwargs["conclusion"], external_id="456", message="Test check")
+
+    monkeypatch.setattr(GitHubClient, "create_check_run", publish)
+    create(client)
+    assert transitions == [("in_progress", None, None), ("completed", 456, "failure")]
+
+
 def test_check_api_failure_does_not_destroy_completed_assessment(client, monkeypatch):
     from app.config import get_settings
     from app.integrations.github import GitHubClient

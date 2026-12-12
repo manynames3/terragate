@@ -5,7 +5,7 @@ import socket
 import time
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.config import get_settings
 from app.db.init_db import init_db
@@ -37,14 +37,15 @@ def _claim_jobs(worker_id: str, batch_size: int) -> list[ReviewJobModel]:
             .where(RunModel.status == "queued")
             .order_by(ReviewJobModel.queued_at.asc())
             .limit(batch_size)
+            .with_for_update(skip_locked=True, of=ReviewJobModel)
         ).all()
         claimed: list[ReviewJobModel] = []
         for job in jobs:
-            job.status = "claimed"
-            job.claimed_at = datetime.now(timezone.utc)
-            job.worker_id = worker_id
-            db.add(job)
-            claimed.append(job)
+            claim = db.execute(update(ReviewJobModel).where(
+                ReviewJobModel.id == job.id, ReviewJobModel.status == "queued"
+            ).values(status="claimed", claimed_at=datetime.now(timezone.utc), worker_id=worker_id))
+            if claim.rowcount == 1:
+                claimed.append(job)
         db.commit()
         for job in claimed:
             db.refresh(job)

@@ -47,7 +47,8 @@ The hosted Lambda/database configuration differs from the reference. A productio
 - Cognito mode validates signed JWTs and active persisted membership. The browser prefers ID tokens containing the trusted organization attribute; the API validates their audience. Operator provisioning/revocation is documented in [private setup](enterprise-workspace.md#migration-and-private-auth-setup).
 - Review, finding, plan, report, audit and exception access is scoped at the application level. PostgreSQL row-level security, first-class organization management, GitHub installation ownership, and organization-owned policies are not implemented.
 - Cognito organization admins cannot edit shared policy files through the API; those files remain operator-managed until ownership is implemented. Local dev admin editing is retained, and public-demo policy edits remain disabled.
-- Private production mode refuses dev-header authentication. Public-demo records remain shared and anonymous identities are not trustworthy customer identities.
+- Private production mode refuses dev-header authentication. The public demo uses tab-scoped session secrets and simulated roles. Anyone holding the secret can act as either role in that session. This is not independent human approval.
+- Graph tracing is suppressed for invocation and streaming. Optional LangSmith records contain a run ID, timing and finding count, never the raw state. Review failures log exception type and run ID instead of upstream exception text.
 
 ## Secret Management
 
@@ -58,7 +59,7 @@ The hosted Lambda/database configuration differs from the reference. A productio
 
 ## Known Security Gaps
 
-- Lambda `/tmp` artifact storage is ephemeral and not customer-retention aware.
+- Lambda `/tmp` storage is ephemeral. The database retains a second copy of the redacted resource-change view for new reviews. Protect database backups as sensitive data. Redaction can miss unmarked free-form secrets. No automatic retention policy is implemented.
 - Public-demo auth is dev mode.
 - Terraform sandboxing is not hardened for multi-tenant untrusted code execution.
 - Policy-pack edits do not yet have approval/versioning.

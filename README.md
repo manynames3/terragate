@@ -10,7 +10,7 @@ TerraGate is a production-style Terraform PR risk gate for reviewing infrastruct
 - **What it does:** Turns Terraform plan JSON or sandbox-generated plans into evidence-backed risk findings, remediation guidance, check status, and approval-gated GitHub comments.
 - **Why it is credible:** It uses deterministic policy checks first, redacts artifacts before AI review, persists runs/findings/evidence, has Alembic migrations, tests, CI, Docker Compose, GitHub integration, and Cognito-ready auth.
 - **Live demo:** [https://terragate.hangi87.workers.dev](https://terragate.hangi87.workers.dev)
-- **Example run:** [Critical risky-security review](https://terragate.hangi87.workers.dev/runs/run_8182267f6ba84b629a)
+- **Try it:** Open [New review](https://terragate.hangi87.workers.dev/reviews/new) and launch the security sample. Inspect a finding, its redacted evidence and the exact comment awaiting approval. Use sample data only.
 
 **Release scope:** This is a public-demo engineering work sample, not a claim of production customer readiness. GitHub CI validates changes; AWS and Cloudflare releases are separate, manual operations. Local verification below is not evidence that a particular revision is deployed.
 
@@ -330,21 +330,9 @@ GitHub Actions runs backend pytest plus the frontend regression test, typecheck,
 
 CI also validates Alembic migrations and Terraform formatting/validation for the AWS public-demo stack.
 
-### Latest Validation
+### Release Checks
 
-The workspace release passed 97 backend tests (including isolated PostgreSQL migration preservation), five frontend tests, typecheck, lint, production build, and Terraform CI validation. A Cloudflare `workerd` runtime smoke now checks route rendering and the Stratum asset in CI, rather than treating a successful bundle build as proof of runtime compatibility. See [testing](docs/testing.md) and the [verified deployment record](docs/deployment.md#verified-public-demo-release).
-
-The earlier review-integrity validation below is retained as historical evidence:
-
-| Check | Result |
-| --- | --- |
-| Backend `python -m pytest -q` | 64 passed, including approval, migration preservation, and real Git/Terraform patch tests; two upstream deprecation warnings |
-| Frontend `npm test` | 3 passed |
-| Frontend typecheck, lint, production build | Passed |
-| Local Playwright smoke | Desktop/mobile review, API-matching draft and snippet download, approval, mock post, repeat-post disabled; no page errors or mobile page overflow |
-| Whitespace and changed-document local links | Passed |
-
-The hosted workspace journey also passed: fixture uploads, redacted evidence, snippet export, independent risk exceptions, separate comment approval/mock posting, history, navigation, error states, and responsive branding. The full browser journey is separate from CI's Worker-runtime smoke. Live GitHub writes and private Cognito deployment were not tested. Hosted plan files remain ephemeral: a different Lambda instance can return an explicit artifact-expired response even while persisted findings, approvals, and history remain available.
+The current candidate passed local API tests, PostgreSQL migration checks, frontend tests, lint, TypeScript, a production build, Cloudflare runtime probes and a browser review journey. [Validation details](docs/testing.md) distinguish local results from the [last verified deployment](docs/deployment.md#verified-public-demo-release). The frontend and API must roll out together. See the [session and migration checklist](docs/public-demo.md#release-checklist).
 
 ## Deployment Overview
 
@@ -416,14 +404,14 @@ See [docs/teardown.md](docs/teardown.md).
 - Generated remediations are snippets requiring local adaptation and validation. Automatic source-verified patch generation is not implemented.
 - Policy packs are editable JSON files, not yet a full approval/versioning workflow.
 - Private Cognito mode requires persisted organization membership; invitations, installation-to-org mapping, organization-owned policies, and PostgreSQL row-level security remain unfinished. Live Cognito onboarding is not verified by offline JWT tests.
-- The public demo uses dev auth and shared review visibility. Do not upload private infrastructure plans; redaction is not a substitute for access control or private storage.
-- Lambda artifacts use ephemeral `/tmp`; durable encrypted storage, retention, and deletion controls remain unfinished.
-- The released frontend pins patched Next.js 16.3.8 and OpenNext 1.20.10 for verified Worker compatibility: `npm audit --omit=dev` reports no findings. The full tooling audit still reports 14 findings (13 high, 1 low); this is not a clean whole-repository security assessment. See [validation evidence](docs/testing.md#workspace-validation-record).
-- Browser e2e coverage is not yet in CI, and PostgreSQL concurrency/crash recovery need dedicated integration tests.
+- This candidate isolates public demo reviews by browser session. Roles are simulated. Closing a tab can lose access and does not delete data. Never submit private plans.
+- New redacted plan views have a digest-checked database copy. Raw files and PR artifacts still depend on local storage. Retention and deletion controls remain unfinished.
+- Worker claims guard against duplicate dispatch. Recovery after process death and PostgreSQL contention still need dedicated testing.
+- See [dependency and integration risks](docs/testing.md#release-candidate) before a private rollout.
 
 ## Roadmap
 
-- Remediate remaining tooling advisories, verify Cognito membership provisioning end to end, and complete private artifact/storage and repository ownership boundaries before accepting customer data.
+- Lock transitive Python dependencies, verify Cognito membership provisioning end to end, and complete private artifact and repository ownership boundaries before accepting customer data.
 - Durable queue backend such as SQS or Temporal for customer-scale review execution.
 - Tenant-isolated Terraform execution with short-lived cloud credentials and stronger sandbox boundaries.
 - Policy-pack approval/versioning workflow; per-run evaluated policy snapshots are already saved.
